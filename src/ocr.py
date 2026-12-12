@@ -42,7 +42,7 @@ ON_ISLEMELER = {
 }
 
 
-def metni_oku(img):
+def metin_oku(img):
     return pytesseract.image_to_string(img, lang="tur", config="--psm 6")
 
 
@@ -68,7 +68,7 @@ def main():
         goruntuler[ad] = fonksiyon(duz)
 
     for ad, g in goruntuler.items():
-        metin = metni_oku(g)
+        metin = metin_oku(g)
         metin_yolu = cikti_klasoru / f"{yol.stem}_{ad}.txt"
         metin_yolu.write_text(metin, encoding="utf-8")
         print(f"\n========== {ad.upper()} ==========")

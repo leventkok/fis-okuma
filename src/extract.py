@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from scanner import goruntu_oku, fisi_tara
-from ocr import ON_ISLEMELER, metni_oku
+from ocr import ON_ISLEMELER, metin_oku
 
 
 TARIH_RE = re.compile(r"(\d{2})\s?[.,\-]\s?(\d{2})\s?[.,\-]\s?(\d{4})")
@@ -65,7 +65,7 @@ def main():
     duz, _, _ = fisi_tara(img)
 
     for ad, fonksiyon in ON_ISLEMELER.items():
-        metin = metni_oku(fonksiyon(duz))
+        metin = metin_oku(fonksiyon(duz))
         bilgiler = bilgileri_cikar(metin)
         print(f"\n===== {ad.upper()} =====")
         print(json.dumps(bilgiler, ensure_ascii=False, indent=2))
