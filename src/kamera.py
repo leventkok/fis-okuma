@@ -95,6 +95,7 @@ def yazi_yaz(img, metin, konum, renk):
 
 def sonucu_ciz(ekran, bilgiler):
     satirlar = [
+        f"Belge      : {bilgiler.get('belge_turu', '-').replace('ş', 's')}",
         f"Tarih      : {bilgiler['tarih'] or '-'}",
         f"Saat       : {bilgiler['saat'] or '-'}",
         f"Fatura No  : {bilgiler['fatura_no'] or '-'}",
@@ -214,7 +215,7 @@ def main():
                         "kopya": ("Bu fis zaten kayitli - eklenmedi", SARI),
                         "eksik": ("Eksik bilgi - eklenmedi, tekrar deneniyor", KIRMIZI)}
             metin, renk = mesajlar[son_durum]
-            yazi_yaz(ekran, metin, (20, ekran.shape[0] - 30 * 5 - 50), renk)
+            yazi_yaz(ekran, metin, (20, ekran.shape[0] - 30 * 6 - 50), renk)
         cv2.imshow(PENCERE, ekran)
 
         tus = cv2.waitKey(1) & 0xFF

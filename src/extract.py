@@ -1,45 +1,76 @@
 import re
 import sys
 import json
+from datetime import date
 from pathlib import Path
 
 from scanner import goruntu_oku, fisi_tara
 from ocr import ON_ISLEMELER, metin_oku
-from datetime import date
 
-TARIH_RE = re.compile(r"(\d{2})\s?[.,\-]\s?(\d{2})\s?[.,\-]\s?(\d{4})")
+TARIH_RE = re.compile(r"(\d{2})\s?[./,\-]\s?(\d{2})\s?[./,\-]\s?(\d{4})")
+ISO_TARIH_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 SAAT_RE = re.compile(r"(\d{2}):(\d{2})")
+SAAT_ANAHTAR_RE = re.compile(r"(?:Saat|Zaman)\w*\s*[:.]?\s*(\d{2}):(\d{2})", re.IGNORECASE)
+TARIH_ANAHTAR_RE = re.compile(r"(?:Fatura|D[üu]zenle\w*)\s*Tarih", re.IGNORECASE)
+
 FATURA_RE = re.compile(r"F?ATURA\s*[NM][O0]\s*[:.;]?\s*([A-Z0-9]{10,})", re.IGNORECASE)
 FIS_NO_RE = re.compile(r"F[İI1][ŞS]\s*N[O0]\s*[:.;]?\s*(\d{1,6})", re.IGNORECASE)
+
 TOPLAM_ANAHTARLARI = [
-    r"Dahil\s*Tutar",                 
-    r"Genel\s*Toplam",                 
+    r"Dahil\s*Tutar",                  
     r"[ÖO]denecek\s*Tutar",            
+    r"Vergiler?\s*Dahil\s*Toplam",    
+    r"Genel\s*Toplam",
     r"Toplam\s*Tutar",
-    r"^\W*T[O0A]PLA[MN]?\b(?!\s*K)",  
+    r"^\W*T[O0A]PLA[MN]?\b(?!\s*K)",   
+]
+
+KDV_ANAHTARLARI = [
+    r"T[O0A]PLA\w*\s+K\w*|T[O0A]P\s*K\S{0,2}V",   
+    r"Hesaplanan\s*K\w*",                          
+    r"^\W*KDV\s*\(",                               
+]
+MATRAH_ANAHTARLARI = [
+    r"Vergi\s*Hari[çc]",
+    r"Vergiler\s*[ÖO]ncesi",
+    r"NET\s*TOPLAM",
+    r"ARA\s*TUTAR",
 ]
 
 TUTAR_RE = re.compile(r"(\d{1,3}(?:[.,]\d{3})*\s?[.,;:\s]\s?\d{2})(?!\d)")
 
 
 def tutar_cevir(metin):
-    metin = metin.replace(" ", ".")      
-    kurus = metin[-2:]                     
-    tam = re.sub(r"\D", "", metin[:-2])   
+    metin = metin.replace(" ", ".")
+    kurus = metin[-2:]
+    tam = re.sub(r"\D", "", metin[:-2])
     return float(f"{tam}.{kurus}")
 
-def tarih_bul(metin):
+
+def satirdaki_tarih(satir):
     bugun = date.today()
-    for eslesme in TARIH_RE.finditer(metin):
-        gun, ay, yil = map(int, eslesme.groups())
+    adaylar = [(e.start(), int(e[1]), int(e[2]), int(e[3]), e.end())
+               for e in TARIH_RE.finditer(satir)]
+    adaylar += [(e.start(), int(e[3]), int(e[2]), int(e[1]), e.end())
+                for e in ISO_TARIH_RE.finditer(satir)]
+    for _, gun, ay, yil, bitis in sorted(adaylar):
         try:
-            tarih = date(yil, ay, gun)      
+            tarih = date(yil, ay, gun)
         except ValueError:
             continue
-        if not (bugun.year - 2 <= tarih.year and tarih <= bugun):
+        if bugun.year - 2 <= tarih.year and tarih <= bugun:
+            return tarih, satir[bitis:]
+    return None, ""
+
+
+def tarih_bul(metin):
+    satirlar = metin.splitlines()
+    oncelikli = [s for s in satirlar if TARIH_ANAHTAR_RE.search(s)]
+    for satir in oncelikli + satirlar:
+        tarih, devami = satirdaki_tarih(satir)
+        if tarih is None:
             continue
-        devami = metin[eslesme.end():eslesme.end() + 10]
-        saat = SAAT_RE.search(devami)
+        saat = SAAT_RE.search(devami[:10]) or SAAT_ANAHTAR_RE.search(metin)
         saat_str = None
         if saat and int(saat.group(1)) < 24 and int(saat.group(2)) < 60:
             saat_str = f"{saat.group(1)}:{saat.group(2)}"
@@ -50,10 +81,12 @@ def tarih_bul(metin):
 def satirdaki_tutar(metin, anahtar_re):
     for satir in metin.splitlines():
         if re.search(anahtar_re, satir, re.IGNORECASE):
+            satir = re.sub(r"\([^)]*\)", " ", satir)
             tutarlar = TUTAR_RE.findall(satir)
             if tutarlar:
                 return tutar_cevir(tutarlar[-1])
     return None
+
 
 def ilk_bulunan_tutar(metin, anahtarlar):
     for anahtar in anahtarlar:
@@ -62,12 +95,17 @@ def ilk_bulunan_tutar(metin, anahtarlar):
             return tutar
     return None
 
+
 def bilgileri_cikar(metin):
     tarih, saat = tarih_bul(metin)
     fatura = FATURA_RE.search(metin) or FIS_NO_RE.search(metin)
-    kdv = satirdaki_tutar(metin, r"T[O0A]PLA\w*\s+K\w*|T[O0A]P\s*K\S{0,2}V")
+    kdv = ilk_bulunan_tutar(metin, KDV_ANAHTARLARI)
     toplam = ilk_bulunan_tutar(metin, TOPLAM_ANAHTARLARI)
 
+    if kdv is None and toplam is not None:
+        matrah = ilk_bulunan_tutar(metin, MATRAH_ANAHTARLARI)
+        if matrah is not None and matrah < toplam:
+            kdv = round(toplam - matrah, 2)
 
     if kdv is not None and toplam is not None:
         matrah = toplam - kdv
@@ -81,7 +119,6 @@ def bilgileri_cikar(metin):
         "toplam_kdv": kdv,
         "toplam_tutar": toplam,
     }
-
 
 
 def main():
@@ -103,7 +140,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()    
-
-
-
+    main()

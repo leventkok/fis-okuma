@@ -42,8 +42,8 @@ ON_ISLEMELER = {
 }
 
 
-def metin_oku(img):
-    return pytesseract.image_to_string(img, lang="tur", config="--psm 6")
+def metin_oku(img, psm=6):
+    return pytesseract.image_to_string(img, lang="tur", config=f"--psm {psm}")
 
 
 
