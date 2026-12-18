@@ -8,10 +8,9 @@ from pathlib import Path
 
 import cv2
 
-from scanner import (ISLEME_YUKSEKLIGI, fis_maskesi, fis_koselerini_bul,
-                     kose_sirala, perspektif_duzelt, goruntu_kaydet)
-from toplu_isle import fisi_oku, kaydet, EXCEL_YOLU
-PENCERE = "Fis Okuma - SPACE: elle oku | M: maske | Q: cikis"
+from scanner import (ISLEME_YUKSEKLIGI, fis_maskesi, fis_koselerini_bul,kose_sirala, perspektif_duzelt, goruntu_kaydet)
+from toplu_isle import fisi_oku, fatura_parcasi_oku, kaydet, EXCEL_YOLU, ALANLAR
+PENCERE = "Fis/Fatura Okuma - F: mod | SPACE: oku | M: maske | R: sifirla | Q: cikis"
 YESIL, KIRMIZI, SARI = (0, 200, 0), (0, 0, 255), (0, 220, 255)
 BEYAZ, SIYAH = (255, 255, 255), (0, 0, 0)
 KAYIT_KLASORU = Path("outputs") / "kamera"
@@ -24,6 +23,9 @@ NETLIK_ESIGI = 100
 SABIT_KARE_SAYISI = 15   
 MAX_HAREKET = 20         
 BOS_KARE_SAYISI = 10    
+
+FATURA_HAREKET_ESIGI = 13
+FATURA_YENI_PARCA = 25     
 
 
 def fis_kontrol(kucuk):
@@ -109,6 +111,34 @@ def sonucu_ciz(ekran, bilgiler):
         y += 30
 
 
+def fatura_karesi_isaretle(kare, onceki_kucuk):
+    kucuk = cv2.resize(kare, (480, 270))
+    gri = cv2.cvtColor(kucuk, cv2.COLOR_BGR2GRAY)
+    netlik = cv2.Laplacian(gri, cv2.CV_64F).var()
+    hareket = cv2.absdiff(gri, onceki_kucuk).mean() if onceki_kucuk is not None else 999
+    return netlik, hareket, gri
+
+
+def fatura_parcasi_isle(kare, sonuc_kutusu):
+    parca = fatura_parcasi_oku(kare)
+    print(f"Fatura parcasi okundu: {parca}")
+    sonuc_kutusu["parca"] = parca
+
+
+def taslagi_kontrol_et(taslak):
+    kdv, toplam = taslak["toplam_kdv"], taslak["toplam_tutar"]
+    if kdv is not None and toplam is not None:
+        matrah = toplam - kdv
+        if matrah <= 0 or not (0 <= kdv / matrah <= 0.21):
+            taslak["toplam_kdv"] = taslak["toplam_tutar"] = None
+
+
+def bos_taslak():
+    taslak = {alan: None for alan in ALANLAR}
+    taslak["belge_turu"] = "Fatura"
+    return taslak
+
+
 def ilerleme_ciz(ekran, oran):
 
     x0, y0, g, y = 20, 60, 300, 16
@@ -155,20 +185,23 @@ def main():
     genislik = int(kamera.get(cv2.CAP_PROP_FRAME_WIDTH))
     yukseklik = int(kamera.get(cv2.CAP_PROP_FRAME_HEIGHT))
     print(f"Kamera açıldı: {genislik}x{yukseklik}")
-    print("Fişi net ve sabit tutun, otomatik okunur.")
-    print("SPACE: elle oku | M: maskeyi göster/gizle | Q: çıkış")
+    print("Fiş modu: fişi net ve sabit tutun, otomatik okunur.")
+    print("F: fiş/fatura modu | SPACE: elle oku | M: maske | R: faturayı sıfırla | Q: çıkış")
 
     KAYIT_KLASORU.mkdir(parents=True, exist_ok=True)
     son_sonuc = None
     son_durum = None
     maske_goster = False
 
-    sabit_sayac = 0          
-    bos_sayac = 0            
+    sabit_sayac = 0
+    bos_sayac = 0
     onceki_koseler = None
-    okundu = False          
-    okuma_thread = None     
-    sonuc_kutusu = {}       
+    okundu = False
+    okuma_thread = None
+    sonuc_kutusu = {}
+    fatura_modu = False
+    taslak = bos_taslak()    
+    onceki_kucuk = None
 
     while True:
         basarili, kare = kamera.read()
@@ -176,43 +209,73 @@ def main():
             print("Kameradan görüntü alınamadı.")
             break
 
-        ekran, durum, koseler = kareyi_isaretle(kare, maske_goster)
+        okuniyor = okuma_thread is not None and okuma_thread.is_alive()
 
-
-        if durum == "yok":
-            bos_sayac += 1
-            sabit_sayac = 0
-            if bos_sayac >= BOS_KARE_SAYISI:
-                okundu = False   
+        if not fatura_modu:
+            ekran, durum, koseler = kareyi_isaretle(kare, maske_goster)
+            if durum == "yok":
+                bos_sayac += 1
+                sabit_sayac = 0
+                if bos_sayac >= BOS_KARE_SAYISI:
+                    okundu = False
+            else:
+                bos_sayac = 0
+                hareket = (abs(koseler - onceki_koseler).mean()
+                           if onceki_koseler is not None else 999)
+                if durum == "iyi" and hareket < MAX_HAREKET:
+                    sabit_sayac += 1
+                else:
+                    sabit_sayac = 0
+            onceki_koseler = koseler
         else:
-            bos_sayac = 0
-            hareket = (abs(koseler - onceki_koseler).mean()
-                       if onceki_koseler is not None else 999)
-            if durum == "iyi" and hareket < MAX_HAREKET:
+            ekran = kare.copy()
+            netlik, hareket, onceki_kucuk = fatura_karesi_isaretle(kare, onceki_kucuk)
+            durum = "iyi" if netlik >= NETLIK_ESIGI else "bulanik"
+            if hareket > FATURA_YENI_PARCA:
+                okundu = False     
+            if durum == "iyi" and hareket < FATURA_HAREKET_ESIGI:
                 sabit_sayac += 1
             else:
                 sabit_sayac = 0
-        onceki_koseler = koseler
-
-
+            yazi_yaz(ekran, "FATURA MODU - eksik alanlarin oldugu bolume yaklasin",
+                     (20, 40), YESIL if durum == "iyi" else SARI)
+            sonucu_ciz(ekran, taslak)
         if "sonuc" in sonuc_kutusu:
             son_sonuc = sonuc_kutusu.pop("sonuc")
             son_durum = sonuc_kutusu.pop("durum")
             if son_durum == "eksik":
                 okundu = False
-        okuniyor = okuma_thread is not None and okuma_thread.is_alive()
+        if "parca" in sonuc_kutusu:
+            parca = sonuc_kutusu.pop("parca")
+            for alan in ALANLAR:
+                if taslak[alan] is None and parca[alan] is not None:
+                    taslak[alan] = parca[alan]
+            taslagi_kontrol_et(taslak)
+            if all(taslak[a] is not None for a in ["tarih", "fatura_no",
+                                                     "toplam_kdv", "toplam_tutar"]):
+                zaman = datetime.now().strftime("%Y%m%d_%H%M%S")
+                dosya_adi = f"kamera_fatura_{zaman}.jpg"
+                son_durum = kaydet(dosya_adi, taslak)
+                son_sonuc = dict(taslak)
+                print(f"Fatura tamamlandı ({son_durum}): {taslak}")
+                if son_durum == "eklendi":
+                    goruntu_kaydet(KAYIT_KLASORU / dosya_adi, kare)
+                taslak = bos_taslak()
 
         if okuniyor:
             yazi_yaz(ekran, "Okunuyor, bekleyin...", (20, 80), BEYAZ)
         elif okundu and durum != "yok":
-            yazi_yaz(ekran, "Okundu - yeni fis icin bu fisi kaldirin", (20, 80), BEYAZ)
+            mesaj = ("Okundu - baska bir bolume gecin" if fatura_modu
+                     else "Okundu - yeni fis icin bu fisi kaldirin")
+            yazi_yaz(ekran, mesaj, (20, 80), BEYAZ)
         elif sabit_sayac > 0:
             ilerleme_ciz(ekran, min(1.0, sabit_sayac / SABIT_KARE_SAYISI))
 
-        if son_sonuc:
+        if son_sonuc and not fatura_modu:
             sonucu_ciz(ekran, son_sonuc)
+        if son_durum:
             mesajlar = {"eklendi": ("Excel'e eklendi", YESIL),
-                        "kopya": ("Bu fis zaten kayitli - eklenmedi", SARI),
+                        "kopya": ("Bu belge zaten kayitli - eklenmedi", SARI),
                         "eksik": ("Eksik bilgi - eklenmedi, tekrar deneniyor", KIRMIZI)}
             metin, renk = mesajlar[son_durum]
             yazi_yaz(ekran, metin, (20, ekran.shape[0] - 30 * 6 - 50), renk)
@@ -223,23 +286,33 @@ def main():
             break
         if tus == ord("m"):
             maske_goster = not maske_goster
-
+        if tus == ord("f"):
+            fatura_modu = not fatura_modu
+            taslak = bos_taslak()
+            son_sonuc, son_durum = None, None
+            sabit_sayac, okundu = 0, False
+            print("Fatura modu" if fatura_modu else "Fiş modu")
+        if tus == ord("r"):
+            taslak = bos_taslak()
+            print("Fatura taslağı sıfırlandı.")
 
         otomatik = sabit_sayac >= SABIT_KARE_SAYISI and not okundu
-
         elle = tus == ord(" ")
 
         if (otomatik or elle) and not okuniyor:
-            if elle and durum != "iyi":
-                print("UYARI: Fiş bulunamadı ya da bulanık, sonuç hatalı olabilir.")
-            okuma_thread = threading.Thread(target=oku_ve_kaydet,
-                                            args=(kare.copy(), sonuc_kutusu))
+            if fatura_modu:
+                hedef = fatura_parcasi_isle
+            else:
+                if elle and durum != "iyi":
+                    print("UYARI: Fiş bulunamadı ya da bulanık, sonuç hatalı olabilir.")
+                hedef = oku_ve_kaydet
+            okuma_thread = threading.Thread(target=hedef, args=(kare.copy(), sonuc_kutusu))
             okuma_thread.start()
             okundu = True
             sabit_sayac = 0
 
     if okuma_thread is not None:
-        okuma_thread.join()  
+        okuma_thread.join()
     kamera.release()
     cv2.destroyAllWindows()
 

@@ -13,6 +13,7 @@ from scanner import goruntu_oku, fisi_tara
 from ocr import ON_ISLEMELER, metin_oku
 from extract import bilgileri_cikar
 
+
 ALANLAR = ["tarih", "saat", "fatura_no", "toplam_kdv", "toplam_tutar"]
 CSV_YOLU = Path("outputs") / "sonuclar.csv"
 EXCEL_YOLU = Path("outputs") / "sonuclar.xlsx"
@@ -50,13 +51,22 @@ def fisi_oku(img_bgr, ham_metin=False):
     for ad, fonksiyon in ON_ISLEMELER.items():
         metin = metin_oku(fonksiyon(duz), psm)
         metinler[ad] = metin
-        sonuclar.append(bilgileri_cikar(metin))
+        min_oran = 0.009 if belge_turu == "Fiş" else 0
+        sonuclar.append(bilgileri_cikar(metin, min_oran))
     sonuc = oylama(sonuclar)
     sonuc["belge_turu"] = belge_turu
     if ham_metin:
         return sonuc, metinler
     return sonuc
 
+
+
+def fatura_parcasi_oku(img_bgr):
+    sonuclar = []
+    for fonksiyon in ON_ISLEMELER.values():
+        metin = metin_oku(fonksiyon(img_bgr), 4)
+        sonuclar.append(bilgileri_cikar(metin, min_kdv_orani=0,sadece_etiketli_tarih=True))
+    return oylama(sonuclar)
 
 def pdf_oku(yol):
     import pymupdf

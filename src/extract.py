@@ -10,10 +10,13 @@ from ocr import ON_ISLEMELER, metin_oku
 TARIH_RE = re.compile(r"(\d{2})\s?[./,\-]\s?(\d{2})\s?[./,\-]\s?(\d{4})")
 ISO_TARIH_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 SAAT_RE = re.compile(r"(\d{2}):(\d{2})")
+SAAT_ANAHTAR_RE = re.compile(r"(?:Saat|Zaman|D[üu]zenle)\w*\s*[:.]?\s*(\d{2}):(\d{2})", re.IGNORECASE)
 SAAT_ANAHTAR_RE = re.compile(r"(?:Saat|Zaman)\w*\s*[:.]?\s*(\d{2}):(\d{2})", re.IGNORECASE)
-TARIH_ANAHTAR_RE = re.compile(r"(?:Fatura|D[üu]zenle\w*)\s*Tarih", re.IGNORECASE)
-
+TARIH_ANAHTAR_RE = re.compile(r"(?:Fatura|D[üu]zenle\w*)\s*Tarih|^\W*Tarih\b", re.IGNORECASE | re.MULTILINE)
+ETIKETLI_TARIH_RE = re.compile(r"(\S+)?\s*Tarih\w*\s*[:.]?\s*\d{2}\s?[./\-]", re.IGNORECASE)
+BASKA_TARIH_RE = re.compile(r"Sipari|[ÖO]deme|Kargo|G[öo]nderi|Vade|[İI]rsaliye", re.IGNORECASE)
 FATURA_RE = re.compile(r"F?ATURA\s*[NM][O0]\s*[:.;]?\s*([A-Z0-9]{10,})", re.IGNORECASE)
+BELGE_NO_RE = re.compile(r"BELGE\s*N[O0]\s*[^A-Z0-9\n]{0,4}([A-Z]{2,3}\d{10,})", re.IGNORECASE)
 FIS_NO_RE = re.compile(r"F[İI1][ŞS]\s*N[O0]\s*[:.;]?\s*(\d{1,6})", re.IGNORECASE)
 
 TOPLAM_ANAHTARLARI = [
@@ -63,10 +66,15 @@ def satirdaki_tarih(satir):
     return None, ""
 
 
-def tarih_bul(metin):
+def tarih_bul(metin, sadece_etiketli=False):
     satirlar = metin.splitlines()
     oncelikli = [s for s in satirlar if TARIH_ANAHTAR_RE.search(s)]
-    for satir in oncelikli + satirlar:
+    for satir in satirlar:
+        e = ETIKETLI_TARIH_RE.search(satir)
+        if e and not (e.group(1) and BASKA_TARIH_RE.search(e.group(1))):
+            oncelikli.append(satir)
+    aranacak = oncelikli if sadece_etiketli else oncelikli + satirlar
+    for satir in aranacak:
         tarih, devami = satirdaki_tarih(satir)
         if tarih is None:
             continue
@@ -76,6 +84,7 @@ def tarih_bul(metin):
             saat_str = f"{saat.group(1)}:{saat.group(2)}"
         return tarih.strftime("%d.%m.%Y"), saat_str
     return None, None
+
 
 
 def satirdaki_tutar(metin, anahtar_re):
@@ -88,6 +97,16 @@ def satirdaki_tutar(metin, anahtar_re):
     return None
 
 
+def satirlardaki_toplam(metin, anahtar_re):
+    toplam, bulundu = 0.0, False
+    for satir in metin.splitlines():
+        if re.search(anahtar_re, satir, re.IGNORECASE):
+            tutar = satirdaki_tutar(satir, anahtar_re)
+            if tutar is not None:
+                toplam += tutar
+                bulundu = True
+    return round(toplam, 2) if bulundu else None
+
 def ilk_bulunan_tutar(metin, anahtarlar):
     for anahtar in anahtarlar:
         tutar = satirdaki_tutar(metin, anahtar)
@@ -96,10 +115,16 @@ def ilk_bulunan_tutar(metin, anahtarlar):
     return None
 
 
-def bilgileri_cikar(metin):
-    tarih, saat = tarih_bul(metin)
-    fatura = FATURA_RE.search(metin) or FIS_NO_RE.search(metin)
-    kdv = ilk_bulunan_tutar(metin, KDV_ANAHTARLARI)
+def bilgileri_cikar(metin, min_kdv_orani=0.009, sadece_etiketli_tarih=False):
+    tarih, saat = tarih_bul(metin, sadece_etiketli_tarih)
+    fatura = (FATURA_RE.search(metin) or BELGE_NO_RE.search(metin)
+              or FIS_NO_RE.search(metin))
+
+    kdv = satirdaki_tutar(metin, KDV_ANAHTARLARI[0])
+    if kdv is None:
+        kdv = satirlardaki_toplam(metin, KDV_ANAHTARLARI[1])
+    if kdv is None:
+        kdv = satirdaki_tutar(metin, KDV_ANAHTARLARI[2])
     toplam = ilk_bulunan_tutar(metin, TOPLAM_ANAHTARLARI)
 
     if kdv is None and toplam is not None:
@@ -109,7 +134,7 @@ def bilgileri_cikar(metin):
 
     if kdv is not None and toplam is not None:
         matrah = toplam - kdv
-        if matrah <= 0 or not (0.009 <= kdv / matrah <= 0.21):
+        if matrah <= 0 or not (min_kdv_orani <= kdv / matrah <= 0.21):
             kdv, toplam = None, None
 
     return {
@@ -119,7 +144,6 @@ def bilgileri_cikar(metin):
         "toplam_kdv": kdv,
         "toplam_tutar": toplam,
     }
-
 
 def main():
     if len(sys.argv) < 2:

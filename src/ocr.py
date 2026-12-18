@@ -35,11 +35,27 @@ def adaptive_esikle(bgr):
     return cv2.adaptiveThreshold(gri, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, blockSize = 51, C=15)
 
 
+def cizgileri_sil(bgr):
+    gri = gri_seviye(bgr)
+    ters = cv2.adaptiveThreshold(gri, 255, cv2.ADAPTIVE_THRESH_MEAN_C,                                 cv2.THRESH_BINARY_INV, 25, 15)
+    yukseklik, genislik = gri.shape
+    yatay_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (genislik // 25, 1))
+    dikey_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, yukseklik // 25))
+    yatay = cv2.morphologyEx(ters, cv2.MORPH_OPEN, yatay_kernel)
+    dikey = cv2.morphologyEx(ters, cv2.MORPH_OPEN, dikey_kernel)
+    cizgiler = cv2.dilate(cv2.bitwise_or(yatay, dikey), np.ones((3, 3), np.uint8))
+    temiz = gri.copy()
+    temiz[cizgiler > 0] = 255
+    return temiz
+
+
 ON_ISLEMELER = {
     "gri": gri_seviye,
     "golge": golge_temizle,
-    "adaptive": adaptive_esikle
+    "adaptive": adaptive_esikle,
+    "cizgisiz": cizgileri_sil,
 }
+
 
 
 def metin_oku(img, psm=6):
